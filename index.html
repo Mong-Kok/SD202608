@@ -1,0 +1,233 @@
+
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Exif 観光解説アシスタント</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-gray-50 text-gray-800 min-h-screen">
+    <div class="max-w-xl mx-auto px-4 py-8">
+        <header class="text-center mb-8">
+            <h1 class="text-3xl font-extrabold text-indigo-600 tracking-tight">AI Exif 観光アシスタント</h1>
+            <p class="text-sm text-gray-500 mt-2">撮影画像とExifメタデータから、深い蘊蓄（うんちく）と周辺情報を自動で解説します</p>
+        </header>
+
+        {% with messages = get_flashed_messages() %}
+          {% if messages %}
+            <div class="mb-4 bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded relative" role="alert">
+              {% for message in messages %}
+                <span class="block sm:inline">{{ message }}</span>
+              {% endfor %}
+            </div>
+          {% endif %}
+        {% endwith %}
+
+        <form action="/" method="POST" enctype="multipart/form-data" class="space-y-6" id="upload-form">
+            
+            <!-- API Key (サーバー側に環境変数キーがある場合は、漏洩・盗み取り防止のために完全に非表示にします) -->
+            <div class="bg-white p-6 rounded-lg shadow-sm border border-gray-100 space-y-2 {% if has_env_api_key %}hidden{% endif %}" {% if has_env_api_key %}style="display: none;"{% endif %}>
+                <label for="api_key" class="block text-sm font-semibold text-gray-700">Gemini API キー</label>
+                <input type="password" id="api_key" name="api_key" 
+                       value=""
+                       placeholder="AI Studioで取得したAPIキー（AI_...）を入力" 
+                       class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                <p class="text-xs text-gray-400">
+                    ※サーバー側に環境変数が設定されていません。利用にはAPIキーの入力が必要です。
+                </p>
+            </div>
+
+            <!-- Image Upload with Drag & Drop -->
+            <div class="bg-white p-6 rounded-lg shadow-sm border border-gray-100 space-y-4">
+                <label class="block text-sm font-semibold text-gray-700">解説したい写真をアップロード</label>
+                <div id="drop-zone" class="border-2 border-dashed border-gray-300 rounded-lg p-6 text-center cursor-pointer hover:border-indigo-500 transition-colors">
+                    <input type="file" id="image_file" name="image_file" accept="image/*" class="hidden">
+                    <div id="preview-container" class="hidden flex justify-center mb-4">
+                        <img id="image-preview" src="#" alt="Preview" class="max-h-64 rounded-md shadow-sm">
+                    </div>
+                    <div id="upload-prompt" class="space-y-2">
+                        <svg class="mx-auto h-12 w-12 text-gray-400" stroke="currentColor" fill="none" viewBox="0 0 48 48">
+                            <path d="M28 8H12a4 4 0 00-4 4v20m32-12v8m0 0v8a4 4 0 01-4 4H12a4 4 0 01-4-4v-4m32-4l-3.172-3.172a4 4 0 00-5.656 0L28 28M8 32l9.172-9.172a4 4 0 015.656 0L28 28m0 0l4 4m4-24h8m-4-4v8m-12 4h.02" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                        </svg>
+                        <p class="text-sm text-gray-600">タップしてカメラを起動、または写真をライブラリから選択</p>
+                        <p class="text-xs text-gray-400">（ドラッグ＆ドロップも可能）</p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- user_text -->
+            <div class="bg-white p-6 rounded-lg shadow-sm border border-gray-100 space-y-2">
+                <label for="user_text" class="block text-sm font-semibold text-gray-700">興味のある内容（任意）</label>
+                <input type="text" id="user_text" name="user_text" 
+                       placeholder="例：この建物の歴史的な成り立ち / 周辺のおすすめ撮影スポット" 
+                       class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                <p class="text-xs text-gray-400">※入力されたテーマに焦点を合わせた解説を行います。</p>
+            </div>
+
+            <!-- Model Selection -->
+            <div class="bg-white p-6 rounded-lg shadow-sm border border-gray-100 space-y-2">
+                <label for="model_name" class="block text-sm font-semibold text-gray-700 flex items-center justify-between">
+                    <span>推論モデル</span>
+                    <span id="model-status" class="text-xs font-normal text-green-600 hidden">✓ 利用可能モデル自動検出済</span>
+                </label>
+                <select id="model_name" name="model_name" class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                    {% if initial_models %}
+                        {% for m in initial_models %}
+                            <option value="{{ m.name }}" {% if 'flash' in m.name and '3.5' in m.name %}selected{% endif %}>{{ m.display_name }} ({{ m.name }})</option>
+                        {% endfor %}
+                    {% else %}
+                        <option value="gemini-3.5-flash" selected>gemini-3.5-flash (推奨・最速)</option>
+                        <option value="gemini-2.5-pro">gemini-2.5-pro (推奨・高性能)</option>
+                        <option value="gemini-1.5-pro">gemini-1.5-pro (プロフェッショナル)</option>
+                    {% endif %}
+                </select>                <p id="model-loading-msg" class="text-xs text-indigo-500 hidden animate-pulse">APIキーの検証中、利用可能な最新モデル一覧をロードしています...</p>
+                <p class="text-xs text-gray-400">※使用可能な公式モデルだけが自動的に読み込まれます。</p>
+            </div>
+
+            <button type="submit" id="submit-btn" class="w-full bg-indigo-600 text-white font-bold py-3 px-4 rounded-md hover:bg-indigo-700 transition-colors shadow-md">
+                画像を送信してAIで解説する
+            </button>
+        </form>
+
+        <!-- Loading View -->
+        <div id="loading" class="hidden text-center py-12 space-y-4">
+            <div class="inline-block animate-spin rounded-full h-12 w-12 border-t-4 border-b-4 border-indigo-600"></div>
+            <p class="text-lg font-medium text-gray-700">Exifデータの解析とGeminiによる解説を生成中...</p>
+            <p class="text-sm text-gray-400">（しばらくお待ちください。歴史や周囲の地図情報を調査しています）</p>
+        </div>
+    </div>
+
+    <script>
+        const dropZone = document.getElementById('drop-zone');
+        const fileInput = document.getElementById('image_file');
+        const previewContainer = document.getElementById('preview-container');
+        const imagePreview = document.getElementById('image-preview');
+        const uploadPrompt = document.getElementById('upload-prompt');
+        const uploadForm = document.getElementById('upload-form');
+        const loadingDiv = document.getElementById('loading');
+        
+        // 動的なモデル取得用の要素を取得
+        const apiKeyInput = document.getElementById('api_key');
+        const modelSelect = document.getElementById('model_name');
+        const modelStatus = document.getElementById('model-status');
+        const modelLoadingMsg = document.getElementById('model-loading-msg');
+
+        dropZone.addEventListener('click', () => fileInput.click());
+
+        dropZone.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            dropZone.classList.add('border-indigo-500');
+        });
+
+        dropZone.addEventListener('dragleave', () => {
+            dropZone.classList.remove('border-indigo-500');
+        });
+
+        dropZone.addEventListener('drop', (e) => {
+            e.preventDefault();
+            dropZone.classList.remove('border-indigo-500');
+            if (e.dataTransfer.files.length) {
+                fileInput.files = e.dataTransfer.files;
+                handleFiles(e.dataTransfer.files[0]);
+            }
+        });
+
+        fileInput.addEventListener('change', () => {
+            if (fileInput.files.length) {
+                handleFiles(fileInput.files[0]);
+            }
+        });
+
+        function handleFiles(file) {
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                imagePreview.src = e.target.result;
+                previewContainer.classList.remove('hidden');
+                uploadPrompt.classList.add('hidden');
+            };
+            reader.readAsDataURL(file);
+        }
+
+        // --- APIキー変化時に、利用可能なGeminiモデルをリアルタイム取得する非同期処理 ---
+        async function updateAvailableModels() {
+            const apiKey = apiKeyInput.value.trim();
+            
+            // サーバー側に環境変数があり、かつ画面の入力フィールドが非表示である場合は
+            // APIキーチェックのパラメータを空でリクエストし、サーバー環境変数で評価させます。
+            const isHidden = apiKeyInput.parentNode.classList.contains('hidden');
+            if (!apiKey && !isHidden) {
+                modelStatus.classList.add('hidden');
+                return;
+            }
+
+            modelLoadingMsg.classList.remove('hidden');
+            modelStatus.classList.add('hidden');
+
+            try {
+                const response = await fetch('/api/models', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({ api_key: apiKey })
+                });
+
+                if (response.ok) {
+                    const data = await response.json();
+                    if (data.models && data.models.length > 0) {
+                        // 既存のセレクトボックスオプションをクリア
+                        modelSelect.innerHTML = '';
+                        data.models.forEach(model => {
+                            const option = document.createElement('option');
+                            option.value = model.name;
+                            option.textContent = `${model.display_name} (${model.name})`;
+                            
+                            // 利用可能モデルの中から、gemini-3.5-flashをデフォルト選択
+                            if (model.name === 'gemini-3.5-flash') {
+                                option.selected = true;
+                            }
+                            modelSelect.appendChild(option);
+                        });
+                        // 選択がされていなければ1つ目を自動で選択
+                        if (!modelSelect.value && modelSelect.options.length > 0) {
+                            modelSelect.options[0].selected = true;
+                        }
+
+                        modelStatus.textContent = "✓ 利用可能モデル自動ロード成功";
+                        modelStatus.className = "text-xs font-normal text-green-600";
+                        modelStatus.classList.remove('hidden');
+                    } else {
+                        throw new Error("No active models found");
+                    }
+                } else {
+                    throw new Error("Validation query failed");
+                }
+            } catch (err) {
+                console.error("モデル検知エラー:", err);
+                modelStatus.textContent = "⚠ キー検証、またはモデル情報のロードに失敗しました";
+                modelStatus.className = "text-xs font-normal text-red-500";
+                modelStatus.classList.remove('hidden');
+            } finally {
+                modelLoadingMsg.classList.add('hidden');
+            }
+        }
+
+        // 入力値変更時に自動検出
+        apiKeyInput.addEventListener('change', updateAvailableModels);
+        
+        // 初期読み込み時にキーが入っている場合（またはサーバー環境変数設定によりインプットが非表示の場合）にも実行
+        window.addEventListener('DOMContentLoaded', () => {
+            const isHidden = apiKeyInput.parentNode.classList.contains('hidden');
+            if (apiKeyInput.value.trim() || isHidden) {
+                updateAvailableModels();
+            }
+        });
+
+        uploadForm.addEventListener('submit', () => {
+            uploadForm.classList.add('hidden');
+            loadingDiv.classList.remove('hidden');
+        });
+    </script>
+</body>
+</html>
